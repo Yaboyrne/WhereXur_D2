@@ -36,37 +36,64 @@ def fetch_exotic_catalysts() -> list[dict]:
 
     raw_items = page.evaluate("""
             () => {
-                const headings = Array.from(document.querySelectorAll('h2, h3'));
-                const catHeading = headings.find(h => /exotic catalysts/i.test(h.innerText));
+                const headings = Array.from(document.querySelectorAll('h1, h2, h3, h4'));
+                const catHeading = headings.find(h => /^exotic catalysts$/i.test((h.innerText || '').trim()));
                 if (!catHeading) return [];
 
-                let container = catHeading.nextElementSibling;
-                if (!container && catHeading.parentElement) {
-                    container = catHeading.parentElement;
+                let section = catHeading.parentElement;
+                while (section && section !== document.body) {
+                    const otherHeadings = section.querySelectorAll('h1, h2, h3, h4');
+                    if (otherHeadings.length > 1) {
+                        section = null;
+                        break;
+                    }
+                    if (section.querySelector('img')) {
+                        break;
+                    }
+                    section = section.parentElement;
                 }
-                if (!container) return [];
+
+                if (!section) {
+                    let wrapper = catHeading.parentElement;
+                    while (wrapper && wrapper.parentElement && wrapper.parentElement !== document.body) {
+                        if (wrapper.nextElementSibling && wrapper.nextElementSibling.querySelector('img')) {
+                            section = wrapper.nextElementSibling;
+                            break;
+                        }
+                        wrapper = wrapper.parentElement;
+                    }
+                }
+
+                if (!section) return [];
 
                 const results = [];
                 const seen = new Set();
 
-                const cards = Array.from(container.querySelectorAll('div, li, a')).filter(el => {
-                    const text = (el.innerText || '').trim();
-                    const hasImg = el.querySelector('img');
-                    return text.length > 2 && text.length < 150 && hasImg && el.children.length <= 6;
-                });
+                const imgs = Array.from(section.querySelectorAll('img'));
+                for (const img of imgs) {
+                    let card = img.parentElement;
+                    while (card && card !== section) {
+                        const txt = (card.innerText || '').trim();
+                        if (txt.length > 2 && card.querySelectorAll('img').length === 1) {
+                            break;
+                        }
+                        card = card.parentElement;
+                    }
 
-                for (const card of cards) {
-                    const lines = card.innerText.split('\\n').map(s => s.trim()).filter(Boolean);
+                    if (!card || card === section) continue;
+
+                    const lines = (card.innerText || '')
+                        .split('\\n')
+                        .map(s => s.trim())
+                        .filter(s => s && !/^exotic catalysts$/i.test(s));
+
                     const uniqueLines = [...new Set(lines)];
                     const title = uniqueLines[0];
 
-                    if (!title || /exotic catalysts/i.test(title) || seen.has(title.toLowerCase())) {
-                        continue;
-                    }
-
+                    if (!title || seen.has(title.toLowerCase())) continue;
                     seen.add(title.toLowerCase());
-                    const imgEl = card.querySelector('img');
-                    const rawImg = imgEl ? (imgEl.getAttribute('src') || imgEl.getAttribute('data-src') || '') : '';
+
+                    const rawImg = img.getAttribute('src') || img.getAttribute('data-src') || '';
 
                     results.push({
                         title: title,
