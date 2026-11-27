@@ -34,7 +34,7 @@ def fetch_exotic_catalysts() -> list[dict]:
 
     page.wait_for_timeout(3000)
 
-    raw_items = page.evaluate(
+    raw_items = page.evaluate("""
             () => {
                 const headings = Array.from(document.querySelectorAll('h2, h3'));
                 const catHeading = headings.find(h => /exotic catalysts/i.test(h.innerText));
@@ -77,7 +77,7 @@ def fetch_exotic_catalysts() -> list[dict]:
 
                 return results;
             }
-        )
+        """)
 
     print(f"Gevonden catalysts: {len(raw_items)}")
     browser.close()
