@@ -1,0 +1,29 @@
+name: Post Xur Inventory to Discord
+
+on:
+  schedule:
+    - cron: '30 17 * * 5' # Elke vrijdag om 17:30 UTC
+  workflow_dispatch:      # Handmatig starten via het tabblad Actions
+
+jobs:
+  scrape-and-post:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Repository ophalen
+        uses: actions/checkout@v4
+
+      - name: Python instellen
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Afhankelijkheden installeren
+        run: |
+          pip install -r requirements.txt
+          playwright install chromium
+
+      - name: Inventory ophalen en naar Discord sturen
+        env:
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+        run: python scraper.py
