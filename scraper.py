@@ -9,9 +9,21 @@ TARGET_URL = "https://whereisxur.com/#inventory"
 def haal_xur_inventory_op() -> str:
   with sync_playwright() as p:
     browser = p.chromium.launch(headless=True)
-    page = browser.new_page()
-    page.goto(TARGET_URL, wait_until="networkidle", timeout=60000)
-    page.wait_for_timeout(3000)
+    context = browser.new_context(
+        user_agent=(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/130.0.0.0 Safari/537.36"
+        )
+    )
+    page = context.new_page()
+
+    # Laad de pagina zonder op achtergrond-trackers te wachten
+    page.goto(TARGET_URL, wait_until="domcontentloaded", timeout=60000)
+
+    # Wacht tot de inventory-sectie aanwezig is en laat scripts even uitladen
+    page.wait_for_selector("#inventory", timeout=30000)
+    page.wait_for_timeout(5000)
 
     inventory_el = page.query_selector("#inventory")
     if inventory_el:
@@ -23,11 +35,15 @@ def haal_xur_inventory_op() -> str:
 
   regels = [regel.strip() for regel in tekst.splitlines() if regel.strip()]
   samenvatting = "\n".join(regels)
-  # Discord-berichten hebben een limiet van 2000 tekens
   return samenvatting[:1800]
 
 
 def stuur_naar_discord(inhoud: str) -> None:
+  if not inhoud:
+    inhoud = (
+        "Kon geen tekst vinden onder #inventory. Controleer de pagina-structuur."
+    )
+
   payload = {
       "username": "Xûr Tracker",
       "embeds": [{
