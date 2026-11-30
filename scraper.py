@@ -1,10 +1,11 @@
+import json
 import os
 from urllib.parse import urljoin
 from playwright.sync_api import sync_playwright
 import requests
 
 WEBHOOK_URL = os.environ["DISCORD_WEBHOOK"]
-TARGET_URL = "https://whereisxur.com"
+TARGET_URL = "https://whereisxur.com/#inventory"
 
 
 def fetch_exotic_catalysts() -> list[dict]:
@@ -24,105 +25,73 @@ def fetch_exotic_catalysts() -> list[dict]:
     page = context.new_page()
     page.goto(TARGET_URL, wait_until="domcontentloaded", timeout=60000)
 
+    # Wait specifically for the catalyst cards inside #catalystGrid to render
     try:
-      page.wait_for_function(
-          "!document.body.innerText.includes(\"Tracking Xur's location\")",
-          timeout=25000,
-      )
+      page.wait_for_selector("#catalystGrid .item-card", timeout=30000)
     except Exception:
-      print("Waarschuwing: laadtekst bleef staan, we gaan door met uitlezen.")
+      print("Warning: #catalystGrid .item-card did not appear within 30s.")
+      browser.close()
+      return []
 
-    page.wait_for_timeout(3000)
-
-    raw_items = page.evaluate("""
+    raw_cards = page.evaluate("""
             () => {
-                const headings = Array.from(document.querySelectorAll('h1, h2, h3, h4'));
-                const catHeading = headings.find(h => /^exotic catalysts$/i.test((h.innerText || '').trim()));
-                if (!catHeading) return [];
+                const cards = document.querySelectorAll('#catalystGrid .item-card');
+                return Array.from(cards).map(card => {
+                    // 1. Read exact item metadata from data-item JSON
+                    let dataItem = {};
+                    try {
+                        dataItem = JSON.parse(card.getAttribute('data-item') || '{}');
+                    } catch (e) {}
 
-                let section = catHeading.parentElement;
-                while (section && section !== document.body) {
-                    const otherHeadings = section.querySelectorAll('h1, h2, h3, h4');
-                    if (otherHeadings.length > 1) {
-                        section = null;
-                        break;
-                    }
-                    if (section.querySelector('img')) {
-                        break;
-                    }
-                    section = section.parentElement;
-                }
-
-                if (!section) {
-                    let wrapper = catHeading.parentElement;
-                    while (wrapper && wrapper.parentElement && wrapper.parentElement !== document.body) {
-                        if (wrapper.nextElementSibling && wrapper.nextElementSibling.querySelector('img')) {
-                            section = wrapper.nextElementSibling;
-                            break;
+                    // 2. Find image URL (from <img> tag or CSS background-image)
+                    let imgSrc = null;
+                    const img = card.querySelector('img');
+                    if (img && (img.getAttribute('src') || img.dataset.src)) {
+                        imgSrc = img.getAttribute('src') || img.dataset.src;
+                    } else {
+                        const allEls = [card, ...card.querySelectorAll('*')];
+                        for (const el of allEls) {
+                            const bg = window.getComputedStyle(el).backgroundImage;
+                            const match = bg && bg.match(/url\\(["']?(.*?)["']?\\)/);
+                            if (match && match[1] && match[1] !== 'none') {
+                                imgSrc = match[1];
+                                break;
+                            }
                         }
-                        wrapper = wrapper.parentElement;
-                    }
-                }
-
-                if (!section) return [];
-
-                const results = [];
-                const seen = new Set();
-
-                const imgs = Array.from(section.querySelectorAll('img'));
-                for (const img of imgs) {
-                    let card = img.parentElement;
-                    while (card && card !== section) {
-                        const txt = (card.innerText || '').trim();
-                        if (txt.length > 2 && card.querySelectorAll('img').length === 1) {
-                            break;
-                        }
-                        card = card.parentElement;
                     }
 
-                    if (!card || card === section) continue;
-
-                    const lines = (card.innerText || '')
+                    // 3. Fallback name from visible card text if data-item has no name
+                    const textLines = (card.innerText || '')
                         .split('\\n')
                         .map(s => s.trim())
-                        .filter(s => s && !/^exotic catalysts$/i.test(s));
+                        .filter(Boolean);
 
-                    const uniqueLines = [...new Set(lines)];
-                    const title = uniqueLines[0];
-
-                    if (!title || seen.has(title.toLowerCase())) continue;
-                    seen.add(title.toLowerCase());
-
-                    const rawImg = img.getAttribute('src') || img.getAttribute('data-src') || '';
-
-                    results.push({
-                        title: title,
-                        description: uniqueLines.slice(1).join(' • ') || 'Exotic Catalyst bij Xûr',
-                        image: rawImg || null
-                    });
-                }
-
-                return results;
+                    return {
+                        name: dataItem.name || textLines[0] || 'Exotic Catalyst',
+                        tier: dataItem.tierType || 'Exotic',
+                        image: imgSrc
+                    };
+                });
             }
         """)
 
-    print(f"Gevonden catalysts: {len(raw_items)}")
     browser.close()
 
   catalysts = []
-  for item in raw_items:
+  for item in raw_cards:
     img_url = None
     if item.get("image"):
-      img_url = urljoin(TARGET_URL, item["image"])
-      if not img_url.startswith(("http://", "https://")):
-        img_url = None
+      resolved = urljoin(TARGET_URL, item["image"])
+      if resolved.startswith(("http://", "https://")):
+        img_url = resolved
 
     catalysts.append({
-        "title": item["title"][:256],
-        "description": item["description"][:2000],
+        "name": item["name"],
+        "tier": item["tier"],
         "image": img_url,
     })
 
+  print(f"Extracted catalysts: {catalysts}")
   return catalysts
 
 
@@ -134,23 +103,21 @@ def post_to_discord(catalysts: list[dict]) -> None:
             "title": "Xûr Exotic Catalysts",
             "url": TARGET_URL,
             "description": (
-                "Geen Exotic Catalysts gevonden op de pagina (mogelijk is Xûr"
-                " nog niet actief of is de indeling gewijzigd)."
+                "No Exotic Catalysts are currently listed (Xûr may be away)."
             ),
             "color": 0x95A5A6,
         }],
     }
-    res = requests.post(WEBHOOK_URL, json=payload, timeout=15)
-    res.raise_for_status()
+    requests.post(WEBHOOK_URL, json=payload, timeout=15).raise_for_status()
     return
 
   embeds = []
   for cat in catalysts[:10]:
     embed = {
-        "title": cat["title"],
+        "title": cat["name"],
         "url": TARGET_URL,
-        "description": cat["description"],
-        "color": 0xF1C40F,
+        "description": f"**{cat['tier'].upper()}**",
+        "color": 0xF1C40F,  # Exotic gold
     }
     if cat["image"]:
       embed["thumbnail"] = {"url": cat["image"]}
@@ -160,8 +127,8 @@ def post_to_discord(catalysts: list[dict]) -> None:
       "username": "Xûr Catalyst Tracker",
       "embeds": embeds,
   }
-  res = requests.post(WEBHOOK_URL, json=payload, timeout=15)
-  res.raise_for_status()
+  response = requests.post(WEBHOOK_URL, json=payload, timeout=15)
+  response.raise_for_status()
 
 
 if __name__ == "__main__":
