@@ -1,9 +1,7 @@
 name: Post Xur Inventory to Discord
 
 on:
-  schedule:
-    - cron: '30 17 * * 5' # Elke vrijdag om 17:30 UTC
-  workflow_dispatch:      # Handmatig starten via het tabblad Actions
+  workflow_dispatch:
 
 jobs:
   scrape-and-post:
