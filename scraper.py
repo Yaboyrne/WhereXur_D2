@@ -34,7 +34,7 @@ def fetch_xur_items() -> dict:
       browser.close()
       return {"catalysts": [], "god_rolls": []}
 
-    # Scroll naar beneden om lazy-loaded secties (Strange Gear / Catalysts) te triggeren
+    # Scroll naar beneden om lazy-loaded secties te triggeren
     for _ in range(5):
       page.evaluate("window.scrollBy(0, 700)")
       page.wait_for_timeout(600)
@@ -72,24 +72,6 @@ def fetch_xur_items() -> dict:
                         dataItem = JSON.parse(card.getAttribute('data-item') || '{}');
                     } catch (e) {}
 
-                    let imgSrc = null;
-                    const img = card.querySelector('img');
-                    if (img) {
-                        imgSrc = img.currentSrc || img.getAttribute('src') || img.dataset.src || null;
-                    }
-
-                    if (!imgSrc) {
-                        const allEls = [card, ...card.querySelectorAll('*')];
-                        for (const el of allEls) {
-                            const bg = window.getComputedStyle(el).backgroundImage;
-                            const match = bg && bg.match(/url\\(["']?(.*?)["']?\\)/);
-                            if (match && match[1] && match[1] !== 'none') {
-                                imgSrc = match[1];
-                                break;
-                            }
-                        }
-                    }
-
                     const fullText = card.innerText || '';
                     const textLines = fullText
                         .split('\\n')
@@ -109,8 +91,7 @@ def fetch_xur_items() -> dict:
                         isGodRoll,
                         name: dataItem.name || textLines[0] || `Item ${index + 1}`,
                         subtitle: dataItem.itemTypeDisplayName || textLines[1] || '',
-                        tier: dataItem.tierType || (inCatalystGrid ? 'Exotic' : 'Legendary'),
-                        image: imgSrc
+                        tier: dataItem.tierType || (inCatalystGrid ? 'Exotic' : 'Legendary')
                     };
                 }
 
@@ -124,18 +105,10 @@ def fetch_xur_items() -> dict:
   god_rolls = []
 
   for item in raw_data:
-    img_url = None
-    raw_img = item.get("image") or ""
-    if raw_img and not raw_img.startswith("data:"):
-      resolved = urljoin(TARGET_URL, raw_img)
-      if resolved.startswith(("http://", "https://")):
-        img_url = resolved
-
     entry = {
         "name": item["name"],
         "subtitle": item["subtitle"],
         "tier": item["tier"],
-        "image": img_url,
     }
 
     if item["inCatalystGrid"]:
@@ -148,35 +121,45 @@ def fetch_xur_items() -> dict:
   return result
 
 
-def build_catalyst_embeds(catalysts: list[dict]) -> list[dict]:
+def build_combined_embeds(data: dict) -> list[dict]:
   embeds = []
-  for cat in catalysts:
-    embed = {
+
+  for cat in data["catalysts"]:
+    embeds.append({
         "title": f"✨ {cat['name']}",
         "url": TARGET_URL,
         "description": f"**{cat['tier'].upper()} CATALYST**",
         "color": 0xF1C40F,
-    }
-    if cat["image"]:
-      embed["thumbnail"] = {"url": cat["image"]}
-    embeds.append(embed)
-  return embeds
+    })
 
-
-def build_god_roll_embeds(god_rolls: list[dict]) -> list[dict]:
-  embeds = []
-  for item in god_rolls:
+  for item in data["god_rolls"]:
     weapon_type = f" • {item['subtitle'].upper()}" if item["subtitle"] else ""
     color = 0xF1C40F if item["tier"].lower() == "exotic" else 0x9B59B6
-    embed = {
+    embeds.append({
         "title": f"⭐ {item['name']} (God Roll)",
         "url": TARGET_URL,
         "description": f"**{item['tier'].upper()}{weapon_type}**",
         "color": color,
-    }
-    if item["image"]:
-      embed["thumbnail"] = {"url": item["image"]}
-    embeds.append(embed)
+    })
+
+  if len(embeds) > MAX_EMBEDS_PER_MESSAGE:
+    overflow = len(embeds) - (MAX_EMBEDS_PER_MESSAGE - 1)
+    embeds = embeds[: MAX_EMBEDS_PER_MESSAGE - 1]
+    embeds.append({
+        "title": f"+ {overflow} more item(s)",
+        "url": TARGET_URL,
+        "description": "View full inventory on whereisxur.com",
+        "color": 0x95A5A6,
+    })
+
+  if not embeds:
+    embeds.append({
+        "title": "No items found",
+        "url": TARGET_URL,
+        "description": "No Exotic Catalysts or God Rolls found this week.",
+        "color": 0x95A5A6,
+    })
+
   return embeds
 
 
@@ -195,64 +178,17 @@ def post_with_rate_limit(payload: dict, max_retries: int = 5) -> requests.Respon
   return res
 
 
-def send_group_in_messages(
-    header_text: str, embeds: list[dict], empty_text: str
-) -> None:
-  if not embeds:
-    payload = {
-        "username": "Xûr Tracker",
-        "content": header_text,
-        "embeds": [{
-            "title": "No items found",
-            "url": TARGET_URL,
-            "description": empty_text,
-            "color": 0x95A5A6,
-        }],
-    }
-    res = post_with_rate_limit(payload)
-    res.raise_for_status()
-    return
-
-  for start in range(0, len(embeds), MAX_EMBEDS_PER_MESSAGE):
-    chunk = embeds[start : start + MAX_EMBEDS_PER_MESSAGE]
-    msg_content = header_text if start == 0 else f"{header_text} *(continued)*"
-    payload = {
-        "username": "Xûr Tracker",
-        "content": msg_content,
-        "embeds": chunk,
-    }
-    res = post_with_rate_limit(payload)
-    if res.status_code >= 400:
-      print(f"Discord error ({res.status_code}): {res.text}")
-      clean_chunk = [
-          {k: v for k, v in e.items() if k != "thumbnail"} for e in chunk
-      ]
-      retry = post_with_rate_limit({
-          "username": "Xûr Tracker",
-          "content": msg_content,
-          "embeds": clean_chunk,
-      })
-      retry.raise_for_status()
-    time.sleep(2.0)
+def send_single_message(embeds: list[dict]) -> None:
+  payload = {
+      "username": "Xûr Tracker",
+      "content": "**This Week's Exotic Catalysts & God Rolls:**",
+      "embeds": embeds,
+  }
+  res = post_with_rate_limit(payload)
+  res.raise_for_status()
 
 
 if __name__ == "__main__":
   items = fetch_xur_items()
-  catalyst_embeds = build_catalyst_embeds(items["catalysts"])
-  god_roll_embeds = build_god_roll_embeds(items["god_rolls"])
-
-  # Bericht 1: alle catalysts met foto
-  send_group_in_messages(
-      "**This Week's Exotic Catalysts:**",
-      catalyst_embeds,
-      "No Exotic Catalysts found.",
-  )
-
-  time.sleep(2.5)
-
-  # Bericht 2: alle God Rolls met foto
-  send_group_in_messages(
-      "**This Week's God Rolls:**",
-      god_roll_embeds,
-      "No God Rolls found this week.",
-  )
+  embeds = build_combined_embeds(items)
+  send_single_message(embeds)
