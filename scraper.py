@@ -179,6 +179,7 @@ def post_with_rate_limit(payload: dict, max_retries: int = 5) -> requests.Respon
 
 
 def send_single_message(embeds: list[dict]) -> None:
+  print("Sending embed titles:", [e.get("title") for e in embeds])
   payload = {
       "username": "Xûr Tracker",
       "content": "**This Week's Exotic Catalysts & God Rolls:**",
