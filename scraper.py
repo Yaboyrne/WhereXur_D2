@@ -180,6 +180,17 @@ def build_god_roll_embeds(god_rolls: list[dict]) -> list[dict]:
   return embeds
 
 
+def post_with_rate_limit(payload: dict, max_retries: int = 5) -> requests.Response:
+  for attempt in range(max_retries):
+    res = requests.post(WEBHOOK_URL, json=payload, timeout=15)
+    if res.status_code != 429:
+      return res
+    retry_after = float(res.headers.get("Retry-After", 2.0))
+    print(f"Discord rate limit (429), wacht {retry_after:.1f}s...")
+    time.sleep(retry_after + 0.5)
+  return res
+
+
 def send_group_in_messages(
     header_text: str, embeds: list[dict], empty_text: str
 ) -> None:
@@ -194,7 +205,7 @@ def send_group_in_messages(
             "color": 0x95A5A6,
         }],
     }
-    res = requests.post(WEBHOOK_URL, json=payload, timeout=15)
+    res = post_with_rate_limit(payload)
     res.raise_for_status()
     return
 
@@ -206,23 +217,19 @@ def send_group_in_messages(
         "content": msg_content,
         "embeds": chunk,
     }
-    res = requests.post(WEBHOOK_URL, json=payload, timeout=15)
+    res = post_with_rate_limit(payload)
     if res.status_code >= 400:
       print(f"Discord error ({res.status_code}): {res.text}")
       clean_chunk = [
           {k: v for k, v in e.items() if k != "thumbnail"} for e in chunk
       ]
-      retry = requests.post(
-          WEBHOOK_URL,
-          json={
-              "username": "Xûr Tracker",
-              "content": msg_content,
-              "embeds": clean_chunk,
-          },
-          timeout=15,
-      )
+      retry = post_with_rate_limit({
+          "username": "Xûr Tracker",
+          "content": msg_content,
+          "embeds": clean_chunk,
+      })
       retry.raise_for_status()
-    time.sleep(0.7)
+    time.sleep(2.0)
 
 
 if __name__ == "__main__":
@@ -230,14 +237,16 @@ if __name__ == "__main__":
   catalyst_embeds = build_catalyst_embeds(items["catalysts"])
   god_roll_embeds = build_god_roll_embeds(items["god_rolls"])
 
-  # Message 1: all catalysts with images
+  # Bericht 1: alle catalysts met foto
   send_group_in_messages(
       "**This Week's Exotic Catalysts:**",
       catalyst_embeds,
       "No Exotic Catalysts found.",
   )
 
-  # Message 2: all God Rolls with images
+  time.sleep(2.5)
+
+  # Bericht 2: alle God Rolls met foto
   send_group_in_messages(
       "**This Week's God Rolls:**",
       god_roll_embeds,
