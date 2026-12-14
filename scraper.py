@@ -115,7 +115,6 @@ def build_catalyst_embeds(catalysts: list[dict]) -> list[dict]:
   if not catalysts:
     return [{
         "title": "No Exotic Catalysts found",
-        "url": TARGET_URL,
         "description": "No Exotic Catalysts available this week.",
         "color": 0x95A5A6,
     }]
@@ -124,7 +123,6 @@ def build_catalyst_embeds(catalysts: list[dict]) -> list[dict]:
   for cat in catalysts:
     embed = {
         "title": f"✨ {cat['name']}",
-        "url": TARGET_URL,
         "description": f"**{cat['tier'].upper()} CATALYST**",
         "color": 0xF1C40F,
     }
@@ -149,7 +147,7 @@ def send_catalysts(embeds: list[dict]) -> None:
   for start in range(0, len(embeds), MAX_EMBEDS_PER_MESSAGE):
     chunk = embeds[start : start + MAX_EMBEDS_PER_MESSAGE]
     header = (
-        "**This Week's Exotic Catalysts:**"
+        f"**This Week's Exotic Catalysts:** ({TARGET_URL})"
         if start == 0
         else "**This Week's Exotic Catalysts:** *(continued)*"
     )
