@@ -183,6 +183,10 @@ def build_god_roll_embeds(god_rolls: list[dict]) -> list[dict]:
 def post_with_rate_limit(payload: dict, max_retries: int = 5) -> requests.Response:
   for attempt in range(max_retries):
     res = requests.post(WEBHOOK_URL, json=payload, timeout=15)
+    print(
+        f"Attempt {attempt + 1} -> status={res.status_code},"
+        f" embeds={len(payload.get('embeds', []))}, body={res.text}"
+    )
     if res.status_code != 429:
       return res
     retry_after = float(res.headers.get("Retry-After", 2.0))
