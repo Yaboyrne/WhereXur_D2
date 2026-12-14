@@ -17,7 +17,7 @@ def fetch_xur_items() -> dict:
         args=["--no-sandbox", "--disable-dev-shm-usage"],
     )
     context = browser.new_context(
-        viewport={"width": 1280, "height": 800},
+        viewport={"width": 1440, "height": 1600},
         user_agent=(
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
             "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -25,7 +25,7 @@ def fetch_xur_items() -> dict:
         ),
     )
     page = context.new_page()
-    page.goto(TARGET_URL, wait_until="domcontentloaded", timeout=60000)
+    page.goto(TARGET_URL, wait_until="networkidle", timeout=60000)
 
     try:
       page.wait_for_selector(".item-card", timeout=30000)
@@ -34,21 +34,35 @@ def fetch_xur_items() -> dict:
       browser.close()
       return {"catalysts": [], "god_rolls": []}
 
-    # Wait until item card count stabilizes
-    prev_count = 0
+    # Scroll naar beneden om lazy-loaded secties (Strange Gear / Catalysts) te triggeren
+    for _ in range(5):
+      page.evaluate("window.scrollBy(0, 700)")
+      page.wait_for_timeout(600)
+    page.evaluate("window.scrollTo(0, 0)")
+
+    # Wacht tot zowel het aantal kaarten als het aantal GOD ROLL-labels stabiel is
+    prev_state = (-1, -1)
     stable_checks = 0
     for _ in range(15):
-      count = page.locator(".item-card").count()
-      if count > 0 and count == prev_count:
+      state = page.evaluate("""
+                () => {
+                    const cards = Array.from(document.querySelectorAll('.item-card'));
+                    const godRolls = cards.filter(c =>
+                        (c.innerText || '').toUpperCase().includes('GOD ROLL') ||
+                        Boolean(c.querySelector('[class*="god" i], [class*="roll" i]'))
+                    ).length;
+                    return [cards.length, godRolls];
+                }
+            """)
+      current_state = tuple(state)
+      if current_state[0] > 0 and current_state == prev_state:
         stable_checks += 1
-        if stable_checks >= 2:
+        if stable_checks >= 3:
           break
       else:
         stable_checks = 0
-        prev_count = count
+        prev_state = current_state
       page.wait_for_timeout(1000)
-
-    page.wait_for_timeout(2000)
 
     raw_data = page.evaluate("""
             () => {
