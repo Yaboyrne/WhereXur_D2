@@ -7,9 +7,10 @@ import requests
 
 WEBHOOK_URL = os.environ["DISCORD_WEBHOOK"]
 TARGET_URL = "https://whereisxur.com/#inventory"
+MAX_EMBEDS_PER_MESSAGE = 10
 
 
-def fetch_exotic_catalysts() -> list[dict]:
+def fetch_xur_items() -> dict:
   with sync_playwright() as p:
     browser = p.chromium.launch(
         headless=True,
@@ -27,17 +28,17 @@ def fetch_exotic_catalysts() -> list[dict]:
     page.goto(TARGET_URL, wait_until="domcontentloaded", timeout=60000)
 
     try:
-      page.wait_for_selector("#catalystGrid .item-card", timeout=30000)
+      page.wait_for_selector(".item-card", timeout=30000)
     except Exception:
-      print("Warning: #catalystGrid .item-card did not appear within 30s.")
+      print("Warning: no .item-card elements found within 30s.")
       browser.close()
-      return []
+      return {"catalysts": [], "god_rolls": []}
 
-    # Wacht tot het aantal kaarten stabiel is
+    # Wait until item card count stabilizes
     prev_count = 0
     stable_checks = 0
     for _ in range(15):
-      count = page.locator("#catalystGrid .item-card").count()
+      count = page.locator(".item-card").count()
       if count > 0 and count == prev_count:
         stable_checks += 1
         if stable_checks >= 2:
@@ -49,10 +50,9 @@ def fetch_exotic_catalysts() -> list[dict]:
 
     page.wait_for_timeout(2000)
 
-    raw_cards = page.evaluate("""
+    raw_data = page.evaluate("""
             () => {
-                const cards = document.querySelectorAll('#catalystGrid .item-card');
-                return Array.from(cards).map((card, index) => {
+                function parseCard(card, index) {
                     let dataItem = {};
                     try {
                         dataItem = JSON.parse(card.getAttribute('data-item') || '{}');
@@ -76,25 +76,40 @@ def fetch_exotic_catalysts() -> list[dict]:
                         }
                     }
 
-                    const textLines = (card.innerText || '')
+                    const fullText = card.innerText || '';
+                    const textLines = fullText
                         .split('\\n')
                         .map(s => s.trim())
-                        .filter(Boolean);
+                        .filter(s => s && !s.toUpperCase().includes('GOD ROLL'));
+
+                    const isGodRoll =
+                        fullText.toUpperCase().includes('GOD ROLL') ||
+                        Boolean(card.querySelector('[class*="god" i], [class*="roll" i]')) ||
+                        Boolean(dataItem.isGodRoll || dataItem.godRoll);
+
+                    const inCatalystGrid = Boolean(card.closest('#catalystGrid'));
 
                     return {
                         index,
-                        name: dataItem.name || textLines[0] || `Exotic Catalyst ${index + 1}`,
-                        tier: dataItem.tierType || 'Exotic',
+                        inCatalystGrid,
+                        isGodRoll,
+                        name: dataItem.name || textLines[0] || `Item ${index + 1}`,
+                        subtitle: dataItem.itemTypeDisplayName || textLines[1] || '',
+                        tier: dataItem.tierType || (inCatalystGrid ? 'Exotic' : 'Legendary'),
                         image: imgSrc
                     };
-                });
+                }
+
+                return Array.from(document.querySelectorAll('.item-card')).map((card, i) => parseCard(card, i));
             }
         """)
 
     browser.close()
 
   catalysts = []
-  for item in raw_cards:
+  god_rolls = []
+
+  for item in raw_data:
     img_url = None
     raw_img = item.get("image") or ""
     if raw_img and not raw_img.startswith("data:"):
@@ -102,67 +117,115 @@ def fetch_exotic_catalysts() -> list[dict]:
       if resolved.startswith(("http://", "https://")):
         img_url = resolved
 
-    catalysts.append({
+    entry = {
         "name": item["name"],
+        "subtitle": item["subtitle"],
         "tier": item["tier"],
         "image": img_url,
-        "raw_image": raw_img,
-    })
+    }
 
-  print("Gevonden catalysts:", json.dumps(catalysts, indent=2))
-  return catalysts
+    if item["inCatalystGrid"]:
+      catalysts.append(entry)
+    elif item["isGodRoll"]:
+      god_rolls.append(entry)
 
-
-def send_single_embed(embed: dict) -> None:
-  payload = {
-      "username": "Xûr Catalyst Tracker",
-      "embeds": [embed],
-  }
-  res = requests.post(WEBHOOK_URL, json=payload, timeout=15)
-  if res.status_code >= 400:
-    print(f"Discord fout ({res.status_code}): {res.text}")
-    # Probeer zonder afbeelding als de thumbnail door Discord geweigerd werd
-    if "thumbnail" in embed:
-      fallback_embed = {k: v for k, v in embed.items() if k != "thumbnail"}
-      fallback_embed["description"] = (
-          f"{fallback_embed['description']}\n*(Afbeelding kon niet geladen"
-          " worden)*"
-      )
-      retry = requests.post(
-          WEBHOOK_URL,
-          json={"username": "Xûr Catalyst Tracker", "embeds": [fallback_embed]},
-          timeout=15,
-      )
-      retry.raise_for_status()
-      return
-  res.raise_for_status()
+  result = {"catalysts": catalysts, "god_rolls": god_rolls}
+  print("Found items:", json.dumps(result, indent=2))
+  return result
 
 
-def post_to_discord(catalysts: list[dict]) -> None:
-  if not catalysts:
-    send_single_embed({
-        "title": "Xûr Exotic Catalysts",
-        "url": TARGET_URL,
-        "description": (
-            "Geen Exotic Catalysts gevonden op de pagina (Xûr is mogelijk weg)."
-        ),
-        "color": 0x95A5A6,
-    })
-    return
-
-  for cat in catalysts[:10]:
+def build_catalyst_embeds(catalysts: list[dict]) -> list[dict]:
+  embeds = []
+  for cat in catalysts:
     embed = {
-        "title": cat["name"],
+        "title": f"✨ {cat['name']}",
         "url": TARGET_URL,
-        "description": f"**{cat['tier'].upper()}**",
+        "description": f"**{cat['tier'].upper()} CATALYST**",
         "color": 0xF1C40F,
     }
     if cat["image"]:
       embed["thumbnail"] = {"url": cat["image"]}
-    send_single_embed(embed)
-    time.sleep(0.6)
+    embeds.append(embed)
+  return embeds
+
+
+def build_god_roll_embeds(god_rolls: list[dict]) -> list[dict]:
+  embeds = []
+  for item in god_rolls:
+    weapon_type = f" • {item['subtitle'].upper()}" if item["subtitle"] else ""
+    color = 0xF1C40F if item["tier"].lower() == "exotic" else 0x9B59B6
+    embed = {
+        "title": f"⭐ {item['name']} (God Roll)",
+        "url": TARGET_URL,
+        "description": f"**{item['tier'].upper()}{weapon_type}**",
+        "color": color,
+    }
+    if item["image"]:
+      embed["thumbnail"] = {"url": item["image"]}
+    embeds.append(embed)
+  return embeds
+
+
+def send_group_in_messages(
+    header_text: str, embeds: list[dict], empty_text: str
+) -> None:
+  if not embeds:
+    payload = {
+        "username": "Xûr Tracker",
+        "content": header_text,
+        "embeds": [{
+            "title": "No items found",
+            "url": TARGET_URL,
+            "description": empty_text,
+            "color": 0x95A5A6,
+        }],
+    }
+    res = requests.post(WEBHOOK_URL, json=payload, timeout=15)
+    res.raise_for_status()
+    return
+
+  for start in range(0, len(embeds), MAX_EMBEDS_PER_MESSAGE):
+    chunk = embeds[start : start + MAX_EMBEDS_PER_MESSAGE]
+    msg_content = header_text if start == 0 else f"{header_text} *(continued)*"
+    payload = {
+        "username": "Xûr Tracker",
+        "content": msg_content,
+        "embeds": chunk,
+    }
+    res = requests.post(WEBHOOK_URL, json=payload, timeout=15)
+    if res.status_code >= 400:
+      print(f"Discord error ({res.status_code}): {res.text}")
+      clean_chunk = [
+          {k: v for k, v in e.items() if k != "thumbnail"} for e in chunk
+      ]
+      retry = requests.post(
+          WEBHOOK_URL,
+          json={
+              "username": "Xûr Tracker",
+              "content": msg_content,
+              "embeds": clean_chunk,
+          },
+          timeout=15,
+      )
+      retry.raise_for_status()
+    time.sleep(0.7)
 
 
 if __name__ == "__main__":
-  found = fetch_exotic_catalysts()
-  post_to_discord(found)
+  items = fetch_xur_items()
+  catalyst_embeds = build_catalyst_embeds(items["catalysts"])
+  god_roll_embeds = build_god_roll_embeds(items["god_rolls"])
+
+  # Message 1: all catalysts with images
+  send_group_in_messages(
+      "**This Week's Exotic Catalysts:**",
+      catalyst_embeds,
+      "No Exotic Catalysts found.",
+  )
+
+  # Message 2: all God Rolls with images
+  send_group_in_messages(
+      "**This Week's God Rolls:**",
+      god_roll_embeds,
+      "No God Rolls found this week.",
+  )
